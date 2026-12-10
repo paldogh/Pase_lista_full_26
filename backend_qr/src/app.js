@@ -14,16 +14,22 @@ import reportesRoutes from "./routes/reportes.routes.js";
 import gruposRoutes from "./routes/grupos.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import fotosRoutes from "./routes/fotos.routes.js";
-import asistenciaFacialRoutes
-  from "./routes/asistencias.facial.routes.js";
+import asistenciaFacialRoutes from "./routes/asistencias.facial.routes.js";
+
 const app = express();
 
 // ======================================================
 // CONFIGURACIÓN CORS
 // ======================================================
 
-// Dominio de producción del frontend
-const frontendProduccion = "https://pase-lista-front.onrender.com";
+// Frontends de producción
+const frontendProduccion = [
+  // HOSTINGER - PRINCIPAL
+  "https://direct-aqua-donkey-16.hostingersite.com",
+
+  // RENDER - RESPALDO
+  "https://pase-lista-front.onrender.com"
+];
 
 // Orígenes adicionales configurados en variables de entorno
 const origenesConfigurados = [
@@ -33,7 +39,7 @@ const origenesConfigurados = [
   .map((origen) => String(origen || "").trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-// Orígenes locales para desarrollo
+// Orígenes locales para desarrollo y pruebas
 const origenesLocales = [
   "http://localhost:5173",
   "http://localhost:5174",
@@ -47,8 +53,9 @@ const origenesLocales = [
   "http://192.168.137.76:5173"
 ];
 
+// Lista final de orígenes permitidos
 const origenesPermitidos = new Set([
-  frontendProduccion,
+  ...frontendProduccion,
   ...origenesLocales,
   ...origenesConfigurados
 ]);
@@ -56,7 +63,8 @@ const origenesPermitidos = new Set([
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Permitir aplicaciones móviles o solicitudes sin Origin
+
+      // Permitir aplicaciones móviles y solicitudes sin Origin
       if (!origin) {
         return callback(null, true);
       }
@@ -69,7 +77,9 @@ app.use(
 
       console.warn("[CORS] Origen rechazado:", origen);
 
-      return callback(new Error("Origen no permitido por CORS"));
+      return callback(
+        new Error("Origen no permitido por CORS")
+      );
     },
 
     credentials: true,
@@ -123,18 +133,27 @@ app.use(
 // RUTAS GENERALES
 // ======================================================
 
+// Ruta principal
 app.get("/", (_req, res) => {
   res.status(200).json({
-    msg: "Backend funcionando",
-    status: "ok"
+    success: true,
+    msg: "Backend funcionando correctamente",
+    status: "ok",
+    service: "pase-lista-backend",
+    frontends: {
+      principal: "Hostinger",
+      respaldo: "Render"
+    }
   });
 });
 
-// Comprobación de disponibilidad para Render
+// Comprobación de disponibilidad
 app.get("/health", (_req, res) => {
   res.status(200).json({
+    success: true,
     status: "ok",
-    service: "pase-lista-backend"
+    service: "pase-lista-backend",
+    timestamp: new Date().toISOString()
   });
 });
 
@@ -147,6 +166,7 @@ app.use("/api", loginRoutes);
 
 app.use("/api/alumnos", alumnosRoutes);
 app.use("/api/alumnos", fotosRoutes);
+
 app.use("/api", materiaRoutes);
 
 app.use("/api/stats", statsRoutes);
@@ -180,6 +200,7 @@ app.use((req, res) => {
 // ======================================================
 
 app.use((error, _req, res, _next) => {
+
   console.error("[HTTP] Error:", error);
 
   if (error?.message === "Origen no permitido por CORS") {
