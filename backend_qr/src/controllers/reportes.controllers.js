@@ -1,884 +1,885 @@
 import prisma from "../config/prisma.js";
 import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const ZONA_HORARIA = "America/Mexico_City";
 
-/* ============================================================
-   FUNCIÓN PRIVADA PARA OBTENER ASISTENCIAS FILTRADAS - CORREGIDA
-   ============================================================ */
+const filtroActivo = (valor) =>
+  valor !== undefined &&
+  valor !== null &&
+  valor !== "" &&
+  valor !== "null" &&
+  valor !== "undefined";
 
-   
-/* ==========================================
-   OBTENER ASISTENCIAS FILTRADAS
-   Compatible con el schema.prisma actual
-========================================== */
-
-const obtenerAsistenciasFiltradas = async (query = {}) => {
-
-    const {
-        grupoId,
-        estado,
-        fechaInicio,
-        fechaFin
-    } = query;
-
-    const filtroActivo = (valor) =>
-        valor !== undefined &&
-        valor !== null &&
-        valor !== "" &&
-        valor !== "null" &&
-        valor !== "undefined";
-
-    const where = {};
-
-    // ---------------------------------------
-    // FILTRO POR ESTADO
-    // ---------------------------------------
-
-    if (filtroActivo(estado)) {
-        const estadosValidos = [
-            "PRESENTE",
-            "RETARDO",
-            "FALTA",
-            "JUSTIFICADA"
-        ];
-
-        if (!estadosValidos.includes(estado)) {
-            const error = new Error("Estado de asistencia no válido");
-            error.statusCode = 400;
-            throw error;
-        }
-
-        where.estado = estado;
-    }
-
-    // ---------------------------------------
-    // FILTRO POR FECHAS
-    // Zona horaria: Ciudad de México
-    // ---------------------------------------
-
-    const validarFecha = (valor) => {
-        if (
-            !/^\d{4}-\d{2}-\d{2}$/.test(valor) ||
-            !Number.isFinite(Date.parse(valor)) ||
-            new Date(valor).toISOString().slice(0, 10) !== valor
-        ) {
-            const error = new Error(
-                "Formato de fecha no válido. Utiliza YYYY-MM-DD"
-            );
-            error.statusCode = 400;
-            throw error;
-        }
-    };
-
-    if (filtroActivo(fechaInicio) || filtroActivo(fechaFin)) {
-
-        where.fechaHora = {};
-
-        if (filtroActivo(fechaInicio)) {
-            validarFecha(fechaInicio);
-
-            where.fechaHora.gte = new Date(
-                `${fechaInicio}T00:00:00-06:00`
-            );
-        }
-
-        if (filtroActivo(fechaFin)) {
-            validarFecha(fechaFin);
-
-            // Límite superior exclusivo: inicio del día siguiente
-            const inicioFin = new Date(
-                `${fechaFin}T00:00:00-06:00`
-            );
-
-            where.fechaHora.lt = new Date(
-                inicioFin.getTime() + 86400000
-            );
-        }
-
-        if (
-            where.fechaHora.gte &&
-            where.fechaHora.lt &&
-            where.fechaHora.gte >= where.fechaHora.lt
-        ) {
-            const error = new Error("El rango de fechas no es válido");
-            error.statusCode = 400;
-            throw error;
-        }
-    }
-
-    // ---------------------------------------
-    // FILTRO POR GRUPO
-    // ---------------------------------------
-
-    if (filtroActivo(grupoId)) {
-        where.alumno = {
-            is: {
-                grupoId: String(grupoId)
-            }
-        };
-    }
-
-    // ---------------------------------------
-    // CONSULTA PRINCIPAL
-    // ---------------------------------------
-
-    const asistencias = await prisma.asistencia.findMany({
-        where,
-
-        include: {
-            alumno: {
-                include: {
-                    Grupo: true,
-                    Tutor: true
-                }
-            },
-
-            SesionQR: {
-                include: {
-                    MaestroMateriaGrupo: {
-                        include: {
-                            Maestro: true
-                        }
-                    }
-                }
-            }
-        },
-
-        orderBy: {
-            fechaHora: "desc"
-        }
-    });
-
-    // ---------------------------------------
-    // ADAPTAR LA RESPUESTA AL FRONTEND
-    // ---------------------------------------
-
-    return asistencias.map((item) => {
-
-        const sesion = item.SesionQR;
-
-        const relacion = sesion?.MaestroMateriaGrupo;
-
-        return {
-            ...item,
-
-            alumno: item.alumno ? {
-                ...item.alumno,
-                grupo: item.alumno.Grupo
-            } : null,
-
-            sesionQR: sesion ? {
-                ...sesion,
-
-                mmg: relacion ? {
-                    ...relacion,
-                    materia: relacion.Materia,
-                    maestro: relacion.Maestro
-                } : null
-
-            } : null
-        };
-    });
+const validarFecha = (valor) => {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(String(valor)) ||
+    !Number.isFinite(Date.parse(`${valor}T00:00:00.000Z`)) ||
+    new Date(`${valor}T00:00:00.000Z`).toISOString().slice(0, 10) !== valor
+  ) {
+    const error = new Error(
+      "Formato de fecha no válido. Utiliza YYYY-MM-DD."
+    );
+    error.statusCode = 400;
+    throw error;
+  }
 };
 
+const fechaDate = (valor) =>
+  new Date(`${valor}T00:00:00.000Z`);
 
-/* ============================================================
-   OBTENER CARRERAS
-   ============================================================ */
+const obtenerAsistenciasFiltradas = async (query = {}) => {
+  const {
+    grupoId,
+    estado,
+    tipoRegistro,
+    fechaInicio,
+    fechaFin,
+  } = query;
+
+  const where = {};
+
+  if (filtroActivo(estado)) {
+    const estadosValidos = [
+      "PRESENTE",
+      "RETARDO",
+      "FALTA",
+      "JUSTIFICADA",
+    ];
+
+    if (!estadosValidos.includes(String(estado).toUpperCase())) {
+      const error = new Error("Estado de asistencia no válido.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    where.estado = String(estado).toUpperCase();
+  }
+
+  if (filtroActivo(tipoRegistro)) {
+    const tiposValidos = ["ENTRADA", "SALIDA"];
+
+    if (!tiposValidos.includes(String(tipoRegistro).toUpperCase())) {
+      const error = new Error(
+        "Tipo de movimiento no válido. Utiliza ENTRADA o SALIDA."
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    where.tipoRegistro = String(tipoRegistro).toUpperCase();
+  }
+
+  if (filtroActivo(fechaInicio) || filtroActivo(fechaFin)) {
+    where.fechaLocal = {};
+
+    if (filtroActivo(fechaInicio)) {
+      validarFecha(fechaInicio);
+      where.fechaLocal.gte = fechaDate(fechaInicio);
+    }
+
+    if (filtroActivo(fechaFin)) {
+      validarFecha(fechaFin);
+      where.fechaLocal.lte = fechaDate(fechaFin);
+    }
+
+    if (
+      where.fechaLocal.gte &&
+      where.fechaLocal.lte &&
+      where.fechaLocal.gte > where.fechaLocal.lte
+    ) {
+      const error = new Error("El rango de fechas no es válido.");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (filtroActivo(grupoId)) {
+    where.alumno = {
+      is: {
+        grupoId: String(grupoId),
+      },
+    };
+  }
+
+  const asistencias = await prisma.asistencia.findMany({
+    where,
+    include: {
+      alumno: {
+        include: {
+          Grupo: true,
+          Tutor: true,
+        },
+      },
+      SesionQR: {
+        include: {
+          MaestroMateriaGrupo: {
+            include: {
+              Maestro: true,
+              Materia: true,
+            },
+          },
+        },
+      },
+    },
+    orderBy: [
+      { fechaLocal: "desc" },
+      { fechaHora: "desc" },
+    ],
+  });
+
+  return asistencias.map((item) => {
+    const sesion = item.SesionQR;
+    const relacion = sesion?.MaestroMateriaGrupo;
+
+    return {
+      ...item,
+
+      alumno: item.alumno
+        ? {
+            ...item.alumno,
+            grupo: item.alumno.Grupo,
+          }
+        : null,
+
+      sesionQR: sesion
+        ? {
+            ...sesion,
+            mmg: relacion
+              ? {
+                  ...relacion,
+                  materia: relacion.Materia,
+                  maestro: relacion.Maestro,
+                }
+              : null,
+          }
+        : null,
+    };
+  });
+};
+
+const nombreAlumno = (alumno) =>
+  [
+    alumno?.nombre,
+    alumno?.apellidoPaterno,
+    alumno?.apellidoMaterno,
+  ]
+    .filter(Boolean)
+    .join(" ") || "Alumno sin nombre";
+
+const obtenerFechaDia = (item) => {
+  if (item?.fechaLocal) {
+    return String(item.fechaLocal).slice(0, 10);
+  }
+
+  if (!item?.fechaHora) {
+    return "Sin fecha";
+  }
+
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: ZONA_HORARIA,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(item.fechaHora));
+
+  const get = (type) =>
+    parts.find((p) => p.type === type)?.value;
+
+  return `${get("year")}-${get("month")}-${get("day")}`;
+};
+
+const formatearHora = (value) =>
+  value
+    ? new Date(value).toLocaleTimeString("es-MX", {
+        timeZone: ZONA_HORARIA,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      })
+    : "Pendiente";
+
+const formatearFecha = (value) => {
+  if (!value || value === "Sin fecha") {
+    return value || "—";
+  }
+
+  const [year, month, day] = value.split("-");
+
+  return new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    12
+  ).toLocaleDateString("es-MX", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
+
+// Una fila por alumno y día.
+const agruparJornadas = (asistencias) => {
+  const mapa = new Map();
+
+  for (const item of asistencias) {
+    const alumno = item.alumno || {};
+
+    const matricula =
+      alumno.matricula ||
+      item.matricula ||
+      alumno.id ||
+      item.alumnoId ||
+      "sin-matricula";
+
+    const fecha = obtenerFechaDia(item);
+    const key = `${matricula}_${fecha}`;
+
+    if (!mapa.has(key)) {
+      mapa.set(key, {
+        matricula,
+        nombre: nombreAlumno(alumno),
+        grupo:
+          alumno.grupo?.nombre ||
+          alumno.Grupo?.nombre ||
+          "—",
+        fecha,
+        entrada: null,
+        salida: null,
+        totalMovimientos: 0,
+      });
+    }
+
+    const jornada = mapa.get(key);
+
+    jornada.totalMovimientos += 1;
+
+    const tipo = String(item.tipoRegistro || "").toUpperCase();
+
+    if (tipo === "ENTRADA") {
+      if (
+        !jornada.entrada ||
+        new Date(item.fechaHora) < new Date(jornada.entrada)
+      ) {
+        jornada.entrada = item.fechaHora;
+      }
+    }
+
+    if (tipo === "SALIDA") {
+      if (
+        !jornada.salida ||
+        new Date(item.fechaHora) > new Date(jornada.salida)
+      ) {
+        jornada.salida = item.fechaHora;
+      }
+    }
+  }
+
+  return [...mapa.values()].sort(
+    (a, b) =>
+      b.fecha.localeCompare(a.fecha) ||
+      a.nombre.localeCompare(b.nombre, "es")
+  );
+};
+
+const limpiarFiltros = (query) =>
+  Object.fromEntries(
+    Object.entries(query).filter(([, value]) =>
+      filtroActivo(value)
+    )
+  );
+
+// ==========================================
+// CATÁLOGOS
+// ==========================================
+
 export const obtenerCarreras = async (req, res) => {
   try {
     const carreras = await prisma.carrera.findMany({
-      orderBy: { nombre: "asc" }
+      orderBy: { nombre: "asc" },
     });
-    res.json(carreras);
+
+    return res.json(carreras);
   } catch (error) {
-    console.error('❌ Error al obtener carreras:', error);
-    res.status(500).json({ ok: false, mensaje: "Error al obtener las carreras" });
+    console.error("Error al obtener carreras:", error);
+
+    return res.status(500).json({
+      ok: false,
+      mensaje: "Error al obtener las carreras.",
+    });
   }
 };
 
-/* ============================================================
-   OBTENER GRUPOS
-   ============================================================ */
-
-   
 export const obtenerGrupos = async (req, res) => {
-    try {
+  try {
+    const grupos = await prisma.grupo.findMany({
+      orderBy: [
+        { cuatrimestre: "asc" },
+        { nombre: "asc" },
+      ],
+    });
 
-        const grupos = await prisma.grupo.findMany({
-            orderBy: [
-                { cuatrimestre: "asc" },
-                { nombre: "asc" }
-            ]
-        });
+    return res.status(200).json(grupos);
+  } catch (error) {
+    console.error("Error al obtener grupos para reportes:", error);
 
-        return res.status(200).json(grupos);
-
-    } catch (error) {
-        console.error(
-            "ERROR AL OBTENER GRUPOS PARA REPORTES:",
-            error
-        );
-
-        return res.status(500).json({
-            ok: false,
-            mensaje: "Error al obtener grupos"
-        });
-    }
+    return res.status(500).json({
+      ok: false,
+      mensaje: "Error al obtener grupos.",
+    });
+  }
 };
 
-
-/* ============================================================
-   OBTENER MATERIAS
-   ============================================================ */
 export const obtenerMaterias = async (req, res) => {
   try {
     const materias = await prisma.materia.findMany({
-      orderBy: { nombre: "asc" }
+      orderBy: { nombre: "asc" },
     });
-    res.json(materias);
+
+    return res.json(materias);
   } catch (error) {
-    console.error('❌ Error al obtener materias:', error);
-    res.status(500).json({ ok: false, mensaje: "Error al obtener materias" });
+    console.error("Error al obtener materias:", error);
+
+    return res.status(500).json({
+      ok: false,
+      mensaje: "Error al obtener las materias.",
+    });
   }
 };
 
-/* ============================================================
-   REPORTE GENERAL - CORREGIDO
-   ============================================================ */
+// ==========================================
+// REPORTE GENERAL
+// ==========================================
+
 export const obtenerReporteGeneral = async (req, res) => {
   try {
-    const { tipoReporte, ...filtros } = req.query;
-    
-    // Limpiar filtros vacíos
-    const filtrosLimpios = {};
-    for (const [key, value] of Object.entries(filtros)) {
-      if (value && value !== '' && value !== 'null' && value !== 'undefined') {
-        filtrosLimpios[key] = value;
-      }
-    }
-    
-    const asistencias = await obtenerAsistenciasFiltradas(filtrosLimpios);
-    
-    res.json({
+    const asistencias = await obtenerAsistenciasFiltradas(
+      limpiarFiltros(req.query)
+    );
+
+    return res.json({
+      success: true,
       data: asistencias,
-      total: asistencias.length
+      total: asistencias.length,
     });
   } catch (error) {
-    console.error('❌ Error al generar reporte:', error);
-    res.status(error.statusCode || 500).json({
-      ok: false,
-      mensaje: error.message || "Error al generar reporte"
+    console.error("Error al generar reporte general:", error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      mensaje: error.message || "Error al generar reporte.",
     });
   }
 };
 
-/* ============================================================
-   REPORTE POR GRUPO - NUEVO
-   ============================================================ */
+// ==========================================
+// REPORTE POR GRUPO
+// ==========================================
+
 export const obtenerReportePorGrupo = async (req, res) => {
   try {
-    const { tipoReporte, ...filtros } = req.query;
-    
-    // Limpiar filtros vacíos
-    const filtrosLimpios = {};
-    for (const [key, value] of Object.entries(filtros)) {
-      if (value && value !== '' && value !== 'null' && value !== 'undefined') {
-        filtrosLimpios[key] = value;
-      }
-    }
-    
-    // Validar que tenga grupoId
-    if (!filtrosLimpios.grupoId) {
+    const filtros = limpiarFiltros(req.query);
+
+    if (!filtros.grupoId) {
       return res.status(400).json({
-        ok: false,
-        mensaje: 'El filtro grupoId es requerido para reporte por grupo'
+        success: false,
+        mensaje: "El filtro grupoId es requerido para el reporte por grupo.",
       });
     }
-    
-    const asistencias = await obtenerAsistenciasFiltradas(filtrosLimpios);
-    
-    res.json({
+
+    const asistencias = await obtenerAsistenciasFiltradas(filtros);
+
+    return res.json({
+      success: true,
       data: asistencias,
-      total: asistencias.length
+      total: asistencias.length,
     });
   } catch (error) {
-    console.error('❌ Error al generar reporte por grupo:', error);
-    res.status(error.statusCode || 500).json({
-      ok: false,
-      mensaje: error.message || "Error al generar reporte por grupo"
+    console.error("Error al generar reporte por grupo:", error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      mensaje: error.message || "Error al generar reporte por grupo.",
     });
   }
 };
 
-/* ============================================================
-   REPORTE POR CARRERA - NUEVO
-   ============================================================ */
+// ==========================================
+// REPORTE POR CARRERA
+// ==========================================
+
 export const obtenerReportePorCarrera = async (req, res) => {
   try {
-    const { tipoReporte, ...filtros } = req.query;
-    
-    // Limpiar filtros vacíos
-    const filtrosLimpios = {};
-    for (const [key, value] of Object.entries(filtros)) {
-      if (value && value !== '' && value !== 'null' && value !== 'undefined') {
-        filtrosLimpios[key] = value;
-      }
-    }
-    
-    // Validar que tenga carreraId
-    if (!filtrosLimpios.carreraId) {
+    const filtros = limpiarFiltros(req.query);
+
+    if (!filtros.carreraId) {
       return res.status(400).json({
-        ok: false,
-        mensaje: 'El filtro carreraId es requerido para reporte por carrera'
+        success: false,
+        mensaje: "El filtro carreraId es requerido.",
       });
     }
-    
-    const asistencias = await obtenerAsistenciasFiltradas(filtrosLimpios);
-    
-    res.json({
-      data: asistencias,
-      total: asistencias.length
+
+    return res.status(400).json({
+      success: false,
+      mensaje:
+        "El filtro por carrera requiere confirmar la relación Carrera del esquema actual. Utiliza el reporte general o por grupo.",
     });
   } catch (error) {
-    console.error('❌ Error al generar reporte por carrera:', error);
-    res.status(500).json({
-      ok: false,
-      mensaje: "Error al generar reporte por carrera",
-      error: error.message
+    console.error("Error al generar reporte por carrera:", error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      mensaje: error.message || "Error al generar reporte por carrera.",
     });
   }
 };
 
-/* ============================================================
-   EXPORTAR PDF - DISEÑO PROFESIONAL 
-   ============================================================ */
+// ==========================================
+// EXPORTAR PDF
+// ==========================================
+
 export const exportarReportePDF = async (req, res) => {
   try {
     const { tipoReporte } = req.params;
-    const { tipoReporte: _, ...filtros } = req.query;
+    const filtros = limpiarFiltros(req.query);
 
-    // Limpiar filtros vacíos
-    const filtrosLimpios = {};
-    for (const [key, value] of Object.entries(filtros)) {
-      if (value && value !== '' && value !== 'null' && value !== 'undefined') {
-        filtrosLimpios[key] = value;
-      }
+    if (tipoReporte === "grupo" && !filtros.grupoId) {
+      return res.status(400).json({
+        success: false,
+        mensaje: "Selecciona un grupo.",
+      });
     }
 
-    const asistencias = await obtenerAsistenciasFiltradas(filtrosLimpios);
-
-    const titulos = {
-      general: 'Reporte General de Asistencias',
-      grupo: 'Reporte por Grupo',
-      carrera: 'Reporte por Carrera'
-    };
-    const titulo = titulos[tipoReporte] || 'Reporte de Asistencias';
+    const asistencias = await obtenerAsistenciasFiltradas(filtros);
+    const jornadas = agruparJornadas(asistencias);
 
     const doc = new PDFDocument({
-      margin: 50,
-      size: 'A4',
-      layout: 'landscape'
+      margin: 35,
+      size: "A4",
+      layout: "landscape",
     });
 
-    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader("Content-Type", "application/pdf");
+
     res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="Reporte_${tipoReporte}_${new Date().toISOString().split('T')[0]}.pdf"`
+      "Content-Disposition",
+      `attachment; filename="Reporte_Entradas_Salidas_${new Date()
+        .toISOString()
+        .slice(0, 10)}.pdf"`
     );
 
     doc.pipe(res);
 
-    const margin = 50;
-    const pageWidth = doc.page.width;
-    const contentWidth = pageWidth - (margin * 2);
+    const margin = 35;
+    const contentWidth = doc.page.width - margin * 2;
 
-    let y = 30;
+    const title =
+      tipoReporte === "grupo"
+        ? "Reporte de entradas y salidas por grupo"
+        : "Reporte general de entradas y salidas";
 
-    // ============================================================
-    // 1. ENCABEZADO 
-    // ============================================================
-    doc
-      .fontSize(22)
-      .font('Helvetica-Bold')
-      .fillColor('#1a237e')
-      .text(titulo, margin, y, {
-        width: contentWidth,
-        align: 'center'
-      });
-
-    y += 35;
-
-    doc
-      .moveTo(margin + 50, y)
-      .lineTo(pageWidth - margin - 50, y)
-      .strokeColor('#1a237e')
-      .lineWidth(2)
-      .stroke();
-
-    y += 18;
-
-    // ============================================================
-    // 2. INFORMACIÓN DEL REPORTE
-    // ============================================================
-    const fechaGeneracion = new Date().toLocaleString('es-MX', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-
-    doc
-      .fontSize(9)
-      .font('Helvetica')
-      .fillColor('#666666')
-      .text(`Generado: ${fechaGeneracion}`, margin, y, { align: 'left' });
-
-    doc
-      .fontSize(9)
-      .font('Helvetica-Bold')
-      .fillColor('#1a237e')
-      .text(`Total: ${asistencias.length} registros`, margin, y, { align: 'right' });
-
-    y += 25;
-
-    // ============================================================
-    // 3. TABLA DE DATOS
-    // ============================================================
-    if (asistencias && asistencias.length > 0) {
-      const rowHeight = 18;
-      const headerHeight = 24;
-      const pageHeight = doc.page.height - 60;
-
-      const columnas = [
-        { label: '#', key: 'num', width: 35, align: 'center' },
-        { label: 'Matricula', key: 'matricula', width: 85, align: 'left' },
-        { label: 'Alumno', key: 'alumno', width: 170, align: 'left' },
-        { label: 'Grupo', key: 'grupo', width: 80, align: 'left' },
-        { label: 'Estado', key: 'estado', width: 80, align: 'center' },
-        { label: 'Fecha', key: 'fecha', width: 95, align: 'center' }
-      ];
-
-      const drawHeader = (startY) => {
-        let x = margin;
-        let yPos = startY;
-
-        doc
-          .rect(margin, yPos, contentWidth, headerHeight)
-          .fill('#1a237e');
-
-        doc.fillColor('#ffffff').fontSize(9).font('Helvetica-Bold');
-        x = margin;
-
-        columnas.forEach(col => {
-          doc.text(col.label, x + 4, yPos + 6, {
-            width: col.width - 8,
-            align: col.align
-          });
-          x += col.width;
+    const drawHeader = () => {
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(17)
+        .fillColor("#64132f")
+        .text(title, margin, 30, {
+          width: contentWidth,
+          align: "center",
         });
 
-        return yPos + headerHeight;
-      };
+      doc
+        .font("Helvetica")
+        .fontSize(8)
+        .fillColor("#667085")
+        .text(
+          `Generado: ${new Date().toLocaleString("es-MX")} | Movimientos: ${asistencias.length} | Jornadas: ${jornadas.length}`,
+          margin,
+          57,
+          { width: contentWidth }
+        );
 
-      const drawRow = (item, index, startY) => {
-        let x = margin;
-        let yPos = startY;
+      doc
+        .moveTo(margin, 75)
+        .lineTo(doc.page.width - margin, 75)
+        .strokeColor("#d9dfe7")
+        .stroke();
+    };
+
+    const columns = [
+      { label: "Fecha", x: margin, width: 75 },
+      { label: "Matrícula", x: margin + 75, width: 90 },
+      { label: "Alumno", x: margin + 165, width: 210 },
+      { label: "Grupo", x: margin + 375, width: 85 },
+      { label: "Entrada", x: margin + 460, width: 85 },
+      { label: "Salida", x: margin + 545, width: 85 },
+      {
+        label: "Situación",
+        x: margin + 630,
+        width: contentWidth - 630,
+      },
+    ];
+
+    const drawTableHeader = (y) => {
+      doc.rect(margin, y, contentWidth, 22).fill("#64132f");
+
+      doc.font("Helvetica-Bold").fontSize(8).fillColor("#ffffff");
+
+      columns.forEach((c) => {
+        doc.text(c.label, c.x + 4, y + 7, {
+          width: c.width - 8,
+        });
+      });
+
+      return y + 22;
+    };
+
+    drawHeader();
+
+    let y = drawTableHeader(88);
+
+    if (!jornadas.length) {
+      doc
+        .font("Helvetica")
+        .fontSize(12)
+        .fillColor("#667085")
+        .text(
+          "No hay movimientos para los filtros seleccionados.",
+          margin,
+          y + 25,
+          {
+            width: contentWidth,
+            align: "center",
+          }
+        );
+    } else {
+      jornadas.forEach((j, index) => {
+        if (y + 20 > doc.page.height - 45) {
+          doc.addPage();
+          drawHeader();
+          y = drawTableHeader(88);
+        }
 
         if (index % 2 === 0) {
-          doc
-            .rect(margin, yPos, contentWidth, rowHeight)
-            .fill('#fafafa');
-        } else {
-          doc
-            .rect(margin, yPos, contentWidth, rowHeight)
-            .fill('#ffffff');
+          doc.rect(margin, y, contentWidth, 20).fill("#f7f8fa");
         }
 
-        doc.fillColor('#1a1a1a').fontSize(8).font('Helvetica');
+        const situacion = filtros.tipoRegistro
+          ? "Vista filtrada"
+          : j.entrada && j.salida
+            ? "Completa"
+            : j.entrada
+              ? "Salida pendiente"
+              : j.salida
+                ? "Sin entrada"
+                : "Sin movimientos";
 
-        const nombreCompleto =
-          `${item.alumno?.nombre || ''} ${item.alumno?.apellidoPaterno || ''} ${item.alumno?.apellidoMaterno || ''}`.trim();
-
-        const estadoMap = {
-          'PRESENTE': 'Presente',
-          'RETARDO': 'Retardo',
-          'FALTA': 'Falta',
-          'JUSTIFICADA': 'Justificada'
-        };
-
-        const estadoLabel = estadoMap[item.estado] || item.estado || '-';
-
-        let estadoColor = '#333333';
-        if (estadoLabel === 'Presente') estadoColor = '#2e7d32';
-        else if (estadoLabel === 'Falta') estadoColor = '#c62828';
-        else if (estadoLabel === 'Retardo') estadoColor = '#e65100';
-        else if (estadoLabel === 'Justificada') estadoColor = '#6a1b9a';
-
-        const fecha = item.fechaHora
-          ? new Date(item.fechaHora).toLocaleString('es-MX')
-          : '-';
-
-        const valores = [
-          { value: String(index + 1), align: 'center' },
-          { value: item.alumno?.matricula || '-', align: 'left' },
-          { value: nombreCompleto || '-', align: 'left' },
-          { value: item.alumno?.grupo?.nombre || '-', align: 'left' },
-            { value: estadoLabel, align: 'center', color: estadoColor },
-          { value: fecha, align: 'center' }
+        const values = [
+          formatearFecha(j.fecha),
+          j.matricula,
+          j.nombre,
+          j.grupo,
+          formatearHora(j.entrada),
+          formatearHora(j.salida),
+          situacion,
         ];
 
-        x = margin;
-        columnas.forEach((col, idx) => {
-          const val = valores[idx];
-          const textColor = val.color || '#1a1a1a';
+        doc.font("Helvetica").fontSize(7.5).fillColor("#243247");
 
-          doc.fillColor(textColor);
-          doc.text(val.value, x + 4, yPos + 4, {
-            width: col.width - 8,
-            align: col.align
+        columns.forEach((c, i) => {
+          doc.text(String(values[i] ?? "—"), c.x + 4, y + 6, {
+            width: c.width - 8,
+            height: 12,
+            ellipsis: true,
           });
-          x += col.width;
         });
 
-        return startY + rowHeight;
-      };
-
-      let currentY = drawHeader(y);
-
-      asistencias.forEach((item, index) => {
-        if (currentY + rowHeight > pageHeight) {
-          doc.addPage();
-          currentY = 40;
-          currentY = drawHeader(currentY);
-        }
-
-        currentY = drawRow(item, index, currentY);
+        y += 20;
       });
-
-      doc
-        .moveTo(margin, currentY)
-        .lineTo(pageWidth - margin, currentY)
-        .strokeColor('#1a237e')
-        .lineWidth(1)
-        .stroke();
-
-      currentY += 20;
-
-      // ============================================================
-      // 4. RESUMEN ESTADÍSTICO
-      // ============================================================
-      const totalPresentes = asistencias.filter(a => a.estado === 'PRESENTE').length;
-      const totalFaltas = asistencias.filter(a => a.estado === 'FALTA').length;
-      const totalRetardos = asistencias.filter(a => a.estado === 'RETARDO').length;
-      const totalJustificadas = asistencias.filter(a => a.estado === 'JUSTIFICADA').length;
-
-      doc
-        .fontSize(11)
-        .font('Helvetica-Bold')
-        .fillColor('#1a237e')
-        .text('Resumen de Asistencias', margin, currentY, {
-          width: contentWidth,
-          align: 'left'
-        });
-
-      currentY += 20;
-
-      const resumenData = [
-        { label: 'Presentes', value: totalPresentes, color: '#2e7d32' },
-        { label: 'Faltas', value: totalFaltas, color: '#c62828' },
-        { label: 'Retardos', value: totalRetardos, color: '#e65100' },
-        { label: 'Justificadas', value: totalJustificadas, color: '#6a1b9a' },
-        { label: 'Total', value: asistencias.length, color: '#1a237e' }
-      ];
-
-      let xPos = margin;
-      const cellWidth = (contentWidth - (resumenData.length - 1) * 5) / resumenData.length;
-
-      resumenData.forEach((item) => {
-        doc
-          .rect(xPos, currentY, cellWidth, 35)
-          .fill('#f5f5f5');
-
-        doc
-          .rect(xPos, currentY, cellWidth, 35)
-          .strokeColor(item.color)
-          .lineWidth(1.5)
-          .stroke();
-
-        doc
-          .fontSize(16)
-          .font('Helvetica-Bold')
-          .fillColor(item.color)
-          .text(String(item.value), xPos + 2, currentY + 4, {
-            width: cellWidth - 4,
-            align: 'center'
-          });
-
-        doc
-          .fontSize(7.5)
-          .font('Helvetica')
-          .fillColor('#666666')
-          .text(item.label, xPos + 2, currentY + 22, {
-            width: cellWidth - 4,
-            align: 'center'
-          });
-
-        xPos += cellWidth + 5;
-      });
-
-      currentY += 45;
-
-      doc
-        .fontSize(10)
-        .font('Helvetica-Bold')
-        .fillColor('#1a237e')
-        .text(`Total de registros: ${asistencias.length}`, margin, currentY, {
-          width: contentWidth,
-          align: 'right'
-        });
-
-    } else {
-      doc
-        .fontSize(14)
-        .font('Helvetica')
-        .fillColor('#999999')
-        .text('No hay datos para mostrar', margin, y + 30, {
-          width: contentWidth,
-          align: 'center'
-        });
     }
 
-    // ============================================================
-    // 5. PIE DE PÁGINA
-    // ============================================================
+    const entradas = asistencias.filter(
+      (a) => String(a.tipoRegistro).toUpperCase() === "ENTRADA"
+    ).length;
+
+    const salidas = asistencias.filter(
+      (a) => String(a.tipoRegistro).toUpperCase() === "SALIDA"
+    ).length;
+
+    const pendientes = filtros.tipoRegistro
+      ? 0
+      : jornadas.filter((j) => j.entrada && !j.salida).length;
+
+    if (y + 55 > doc.page.height - 35) {
+      doc.addPage();
+      y = 45;
+    } else {
+      y += 15;
+    }
+
     doc
-      .fontSize(7)
-      .font('Helvetica')
-      .fillColor('#999999')
+      .font("Helvetica-Bold")
+      .fontSize(10)
+      .fillColor("#64132f")
+      .text("Resumen ejecutivo", margin, y);
+
+    doc
+      .font("Helvetica")
+      .fontSize(9)
+      .fillColor("#344054")
       .text(
-        `Sistema de Control de Asistencias - Pagina ${doc.page.number}`,
+        `Entradas: ${entradas}     Salidas: ${salidas}     Jornadas completas: ${
+          filtros.tipoRegistro
+            ? "No aplica con filtro"
+            : jornadas.filter((j) => j.entrada && j.salida).length
+        }     Salidas pendientes: ${pendientes}`,
         margin,
-        doc.page.height - 30,
-        {
-          width: contentWidth,
-          align: 'center'
-        }
+        y + 17,
+        { width: contentWidth }
       );
 
     doc.end();
-
   } catch (error) {
-    console.error('❌ Error al generar PDF:', error);
-    res.status(500).json({
-      ok: false,
-      mensaje: 'Error al generar PDF: ' + error.message
+    console.error("Error al generar PDF:", error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      mensaje: "Error al generar PDF: " + error.message,
     });
   }
 };
 
-/* ============================================================
-   EXPORTAR EXCEL 
-   ============================================================ */
+// ==========================================
+// EXPORTAR EXCEL
+// ==========================================
+
 export const exportarReporteExcel = async (req, res) => {
   try {
     const { tipoReporte } = req.params;
-    const { tipoReporte: _, ...filtros } = req.query;
+    const filtros = limpiarFiltros(req.query);
 
-    // Limpiar filtros vacíos
-    const filtrosLimpios = {};
-    for (const [key, value] of Object.entries(filtros)) {
-      if (value && value !== '' && value !== 'null' && value !== 'undefined') {
-        filtrosLimpios[key] = value;
-      }
-    }
-
-    const asistencias = await obtenerAsistenciasFiltradas(filtrosLimpios);
-
-    const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('Asistencias');
-
-    // ============================================================
-    // 1. ENCABEZADO
-    // ============================================================
-    const titulos = {
-      general: 'Reporte General de Asistencias',
-      grupo: 'Reporte por Grupo',
-      carrera: 'Reporte por Carrera'
-    };
-    const titulo = titulos[tipoReporte] || 'Reporte de Asistencias';
-
-    worksheet.mergeCells('A1:F1');
-    worksheet.getCell('A1').value = titulo;
-    worksheet.getCell('A1').font = { bold: true, size: 14, name: 'Arial' };
-    worksheet.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
-    worksheet.getRow(1).height = 35;
-
-    worksheet.mergeCells('A2:F2');
-    worksheet.getCell('A2').value = `Generado: ${new Date().toLocaleString('es-MX')}`;
-    worksheet.getCell('A2').font = { size: 10, name: 'Arial', color: { argb: 'FF666666' } };
-    worksheet.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
-    worksheet.getRow(2).height = 25;
-
-    // ============================================================
-    // 2. CABECERA
-    // ============================================================
-    const headers = ['#', 'Matricula', 'Alumno', 'Grupo', 'Estado', 'Fecha y hora'];
-    const headerRow = worksheet.addRow(headers);
-
-    headerRow.font = { bold: true, size: 11, name: 'Arial', color: { argb: 'FFFFFFFF' } };
-    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1A237E' } };
-    headerRow.alignment = { horizontal: 'center', vertical: 'middle' };
-    headerRow.height = 30;
-
-    worksheet.getColumn(1).width = 8;
-    worksheet.getColumn(2).width = 18;
-    worksheet.getColumn(3).width = 35;
-    worksheet.getColumn(4).width = 15;
-    worksheet.getColumn(5).width = 16;
-    worksheet.getColumn(6).width = 22;
-
-    // ============================================================
-    // 3. DATOS
-    // ============================================================
-    const estadoMap = {
-      'PRESENTE': 'Presente',
-      'RETARDO': 'Retardo',
-      'FALTA': 'Falta',
-      'JUSTIFICADA': 'Justificada'
-    };
-
-    if (asistencias && asistencias.length > 0) {
-      asistencias.forEach((a, index) => {
-        const nombreCompleto =
-          `${a.alumno?.nombre || ''} ${a.alumno?.apellidoPaterno || ''} ${a.alumno?.apellidoMaterno || ''}`.trim();
-
-        const estadoLabel = estadoMap[a.estado] || a.estado || '-';
-
-        const fecha = a.fechaHora
-          ? new Date(a.fechaHora).toLocaleDateString('es-MX')
-          : '-';
-
-        const row = worksheet.addRow([
-          index + 1,
-          a.alumno?.matricula || '-',
-          nombreCompleto || '-',
-          a.alumno?.grupo?.nombre || '-',
-          estadoLabel,
-          a.fechaHora ? new Date(a.fechaHora).toLocaleString('es-MX') : '-'
-        ]);
-
-        const fillColor = index % 2 === 0 ? 'FFF8F9FA' : 'FFFFFFFF';
-        row.eachCell((cell) => {
-          cell.fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: fillColor }
-          };
-          cell.font = { size: 10, name: 'Arial' };
-          cell.alignment = { vertical: 'middle' };
-          cell.border = {
-            top: { style: 'thin', color: { argb: 'FFD0D0D0' } },
-            left: { style: 'thin', color: { argb: 'FFD0D0D0' } },
-            bottom: { style: 'thin', color: { argb: 'FFD0D0D0' } },
-            right: { style: 'thin', color: { argb: 'FFD0D0D0' } }
-          };
-        });
-
-        row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
-        row.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
-        row.getCell(3).alignment = { horizontal: 'left', vertical: 'middle' };
-        row.getCell(4).alignment = { horizontal: 'left', vertical: 'middle' };
-        row.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
-        row.getCell(6).alignment = { horizontal: 'center', vertical: 'middle' };
-
-        const estadoCell = row.getCell(5);
-        const estadoValue = estadoCell.value;
-        let color = 'FF333333';
-        let bold = false;
-        
-        if (estadoValue === 'Presente') {
-          color = 'FF2E7D32';
-          bold = true;
-        } else if (estadoValue === 'Falta') {
-          color = 'FFC62828';
-          bold = true;
-        } else if (estadoValue === 'Retardo') {
-          color = 'FFE65100';
-          bold = true;
-        } else if (estadoValue === 'Justificada') {
-          color = 'FF6A1B9A';
-          bold = true;
-        }
-        
-        estadoCell.font = { color: { argb: color }, bold: bold, size: 10, name: 'Arial' };
-
-        row.height = 24;
+    if (tipoReporte === "grupo" && !filtros.grupoId) {
+      return res.status(400).json({
+        success: false,
+        mensaje: "Selecciona un grupo.",
       });
     }
 
-    // ============================================================
-    // 4. RESUMEN ESTADÍSTICO
-    // ============================================================
-    if (asistencias && asistencias.length > 0) {
-      const totalPresentes = asistencias.filter(a => a.estado === 'PRESENTE').length || 0;
-      const totalFaltas = asistencias.filter(a => a.estado === 'FALTA').length || 0;
-      const totalRetardos = asistencias.filter(a => a.estado === 'RETARDO').length || 0;
-      const totalJustificadas = asistencias.filter(a => a.estado === 'JUSTIFICADA').length || 0;
+    const asistencias = await obtenerAsistenciasFiltradas(filtros);
+    const jornadas = agruparJornadas(asistencias);
 
-      worksheet.addRow([]);
+    const workbook = new ExcelJS.Workbook();
 
-      const totalRow = worksheet.addRow([]);
-      const currentRow = worksheet.rowCount;
-      
-      worksheet.mergeCells(`A${currentRow}:D${currentRow}`);
-      totalRow.getCell(1).value = 'Total de registros:';
-      totalRow.getCell(1).font = { bold: true, size: 11, name: 'Arial' };
-      totalRow.getCell(1).alignment = { horizontal: 'right', vertical: 'middle' };
-      
-      worksheet.mergeCells(`E${currentRow}:F${currentRow}`);
-      totalRow.getCell(5).value = asistencias.length;
-      totalRow.getCell(5).font = { bold: true, size: 12, name: 'Arial', color: { argb: 'FF1A237E' } };
-      totalRow.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
-      totalRow.height = 28;
+    workbook.creator = "Pase de Lista";
+    workbook.created = new Date();
 
-      const detailRow = worksheet.addRow([]);
-      const currentRow2 = worksheet.rowCount;
-      
-      worksheet.mergeCells(`A${currentRow2}:F${currentRow2}`);
-      detailRow.getCell(1).value = `Presentes: ${totalPresentes}   |   Faltas: ${totalFaltas}   |   Retardos: ${totalRetardos}   |   Justificadas: ${totalJustificadas}`;
-      detailRow.getCell(1).font = { size: 10, name: 'Arial' };
-      detailRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
-      detailRow.height = 25;
-    }
+    const worksheet = workbook.addWorksheet("Entradas y salidas");
 
-    // ============================================================
-    // 5. CONFIGURACIÓN FINAL
-    // ============================================================
-    worksheet.views = [{ state: 'frozen', ySplit: 4 }];
+    worksheet.mergeCells("A1:G1");
 
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    worksheet.getCell("A1").value =
+      tipoReporte === "grupo"
+        ? "REPORTE DE ENTRADAS Y SALIDAS POR GRUPO"
+        : "REPORTE GENERAL DE ENTRADAS Y SALIDAS";
+
+    worksheet.getCell("A1").font = {
+      bold: true,
+      size: 15,
+      color: { argb: "FF64132F" },
+    };
+
+    worksheet.getCell("A1").alignment = {
+      horizontal: "center",
+      vertical: "middle",
+    };
+
+    worksheet.getRow(1).height = 32;
+
+    worksheet.mergeCells("A2:G2");
+
+    worksheet.getCell("A2").value =
+      `Generado: ${new Date().toLocaleString("es-MX")} | Movimientos: ${asistencias.length} | Jornadas: ${jornadas.length}`;
+
+    worksheet.getCell("A2").font = {
+      size: 10,
+      color: { argb: "FF667085" },
+    };
+
+    worksheet.getCell("A2").alignment = {
+      horizontal: "center",
+    };
+
+    const header = worksheet.addRow([
+      "Fecha",
+      "Matrícula",
+      "Alumno",
+      "Grupo",
+      "Entrada",
+      "Salida",
+      "Situación",
+    ]);
+
+    header.height = 26;
+
+    header.font = {
+      bold: true,
+      color: { argb: "FFFFFFFF" },
+      size: 10,
+    };
+
+    header.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FF64132F" },
+    };
+
+    header.alignment = {
+      horizontal: "center",
+      vertical: "middle",
+    };
+
+    [17, 20, 38, 18, 18, 18, 25].forEach((width, i) => {
+      worksheet.getColumn(i + 1).width = width;
+    });
+
+    jornadas.forEach((j, index) => {
+      const situacion = filtros.tipoRegistro
+        ? "Vista filtrada"
+        : j.entrada && j.salida
+          ? "Jornada completa"
+          : j.entrada
+            ? "Salida pendiente"
+            : j.salida
+              ? "Sin entrada"
+              : "Sin movimientos";
+
+      const row = worksheet.addRow([
+        j.fecha === "Sin fecha"
+          ? j.fecha
+          : formatearFecha(j.fecha),
+        j.matricula,
+        j.nombre,
+        j.grupo,
+        j.entrada
+          ? formatearHora(j.entrada)
+          : "Sin entrada",
+        j.salida
+          ? formatearHora(j.salida)
+          : "Pendiente",
+        situacion,
+      ]);
+
+      row.height = 22;
+
+      row.eachCell((cell) => {
+        cell.font = {
+          name: "Arial",
+          size: 10,
+          color: { argb: "FF344054" },
+        };
+
+        cell.alignment = {
+          vertical: "middle",
+        };
+
+        cell.border = {
+          bottom: {
+            style: "thin",
+            color: { argb: "FFE5E7EB" },
+          },
+        };
+
+        if (index % 2 === 0) {
+          cell.fill = {
+            type: "pattern",
+            pattern: "solid",
+            fgColor: { argb: "FFF8F9FB" },
+          };
+        }
+      });
+
+      row.getCell(5).font = {
+        bold: true,
+        color: { argb: "FF08764E" },
+      };
+
+      row.getCell(6).font = {
+        bold: true,
+        color: {
+          argb: j.salida ? "FF1759A6" : "FF9A651B",
+        },
+      };
+
+      row.getCell(7).font = {
+        bold: true,
+        color: {
+          argb:
+            j.entrada && j.salida
+              ? "FF08764E"
+              : "FF9A651B",
+        },
+      };
+    });
+
+    worksheet.addRow([]);
+
+    const entradas = asistencias.filter(
+      (a) => String(a.tipoRegistro).toUpperCase() === "ENTRADA"
+    ).length;
+
+    const salidas = asistencias.filter(
+      (a) => String(a.tipoRegistro).toUpperCase() === "SALIDA"
+    ).length;
+
+    const completas = filtros.tipoRegistro
+      ? 0
+      : jornadas.filter((j) => j.entrada && j.salida).length;
+
+    const pendientes = filtros.tipoRegistro
+      ? 0
+      : jornadas.filter((j) => j.entrada && !j.salida).length;
+
+    worksheet.addRow(["RESUMEN EJECUTIVO"]);
+    worksheet.addRow(["Entradas registradas", entradas]);
+    worksheet.addRow(["Salidas registradas", salidas]);
+    worksheet.addRow(["Jornadas completas", completas]);
+    worksheet.addRow(["Salidas pendientes", pendientes]);
+
+    worksheet.views = [
+      {
+        state: "frozen",
+        ySplit: 3,
+      },
+    ];
+
+    worksheet.autoFilter = {
+      from: "A3",
+      to: "G3",
+    };
+
     res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="Reporte_${tipoReporte}_${new Date().toISOString().split('T')[0]}.xlsx"`
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
-    res.setHeader('Cache-Control', 'no-cache');
+
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="Reporte_Entradas_Salidas_${new Date()
+        .toISOString()
+        .slice(0, 10)}.xlsx"`
+    );
+
+    res.setHeader("Cache-Control", "no-cache");
 
     await workbook.xlsx.write(res);
-    res.end();
 
+    return res.end();
   } catch (error) {
-    console.error('❌ Error al generar Excel:', error);
-    res.status(500).json({
-      ok: false,
-      mensaje: 'Error al generar Excel: ' + error.message
+    console.error("Error al generar Excel:", error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      mensaje: "Error al generar Excel: " + error.message,
     });
   }
 };
