@@ -239,3 +239,13 @@ enum Rol {
   MAESTRO
   ALUMNO
 }
+
+model FaceTemplate {
+  alumnoId           String   @id @map("alumno_id") @db.VarChar(128)
+  embeddingEncrypted Bytes    @map("embedding_encrypted") @db.ByteA
+  modelName          String   @map("model_name") @db.VarChar(64)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("face_templates")
+}
