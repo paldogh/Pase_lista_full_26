@@ -23,9 +23,8 @@ model Alumno {
   tutorId         String?
   usuarioId       String? @unique
 
-  // Referencias de fotografías en Backblaze B2
-  fotoUrl         String?
-  fotoKey         String?
+  fotoUrl String?
+  fotoKey String?
 
   Grupo   Grupo    @relation(fields: [grupoId], references: [id])
   Tutor   Tutor?   @relation(fields: [tutorId], references: [id])
@@ -70,16 +69,21 @@ model Asistencia {
   alumnoId      String
   sesionQRId    String
   fechaHora     DateTime         @default(now())
+  fechaLocal    DateTime         @db.Date
+  tipoRegistro  TipoRegistro     @default(ENTRADA)
   estado        EstadoAsistencia
   observaciones String?
 
   alumno   Alumno   @relation(fields: [alumnoId], references: [id])
   SesionQR SesionQR @relation(fields: [sesionQRId], references: [id])
+
+  // Un alumno solamente puede tener una entrada y una salida al día.
+  @@unique([alumnoId, fechaLocal, tipoRegistro])
+  @@index([fechaLocal, tipoRegistro])
 }
 
 // ======================================
 // MODELO GRUPO
-// CORRECCIÓN DE RELACIONES
 // ======================================
 
 model Grupo {
@@ -223,6 +227,11 @@ enum EstadoAsistencia {
   RETARDO
   FALTA
   JUSTIFICADA
+}
+
+enum TipoRegistro {
+  ENTRADA
+  SALIDA
 }
 
 enum Rol {
