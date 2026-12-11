@@ -3,12 +3,21 @@ import prisma from "../config/prisma.js";
 import { identifyFace } from "../services/facialRecognition.service.js";
 import { notificarAsistenciaWhatsApp } from "./whatsapp.service.js";
 
-// Obtiene el rango del día actual en horario de México.
-function todayRangeMexico() {
-  const now = new Date();
+// ======================================================
+// CONFIGURACIÓN
+// ======================================================
 
+const ZONA_HORARIA = "America/Mexico_City";
+const MINUTOS_ESPERA_SALIDA = 20;
+const MILISEGUNDOS_MINUTO = 60 * 1000;
+
+// ======================================================
+// OBTENER FECHA LOCAL DE MÉXICO
+// ======================================================
+
+function obtenerFechaLocalMexico(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Mexico_City",
+    timeZone: ZONA_HORARIA,
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
@@ -17,19 +26,27 @@ function todayRangeMexico() {
   const get = (type) =>
     parts.find((part) => part.type === type)?.value;
 
-  const day = `${get("year")}-${get("month")}-${get("day")}`;
+  const dia = `${get("year")}-${get("month")}-${get("day")}`;
 
-  const start = new Date(`${day}T00:00:00-06:00`);
-  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
-
-  return { now, start, end };
+  // Se utiliza medianoche UTC para representar correctamente
+  // el valor DATE de PostgreSQL mediante Prisma.
+  return new Date(`${dia}T00:00:00.000Z`);
 }
+
+// ======================================================
+// CONTROLADOR DE ASISTENCIA FACIAL
+// ======================================================
 
 export async function registrarAsistenciaFacial(req, res) {
   try {
     const { image, docente_id } = req.body || {};
 
-    // 1. Validar imagen recibida desde la aplicación móvil.
+    const now = new Date();
+
+    // ==================================================
+    // 1. VALIDAR IMAGEN
+    // ==================================================
+
     if (typeof image !== "string" || image.length < 100) {
       return res.status(400).json({
         success: false,
@@ -44,7 +61,10 @@ export async function registrarAsistenciaFacial(req, res) {
       });
     }
 
-    // 2. Validar docente.
+    // ==================================================
+    // 2. VALIDAR DOCENTE
+    // ==================================================
+
     if (!docente_id) {
       return res.status(400).json({
         success: false,
@@ -52,21 +72,28 @@ export async function registrarAsistenciaFacial(req, res) {
       });
     }
 
-    // 3. Enviar imagen al motor Python.
-    // Python realiza la comparación y aplica su umbral de distancia.
+    // ==================================================
+    // 3. RECONOCIMIENTO FACIAL CON PYTHON
+    // ==================================================
+
     const match = await identifyFace(image);
 
-    if (!match.matched || !match.studentId) {
+    if (!match || !match.matched || !match.studentId) {
       return res.status(404).json({
         success: false,
         message:
-          match.message ||
+          match?.message ||
           "No se encontró una coincidencia facial. Intenta de nuevo o utiliza QR.",
-        distance: match.distance ?? null
+        distance: match?.distance ?? null
       });
     }
 
-    // 4. Buscar al alumno utilizando el UUID devuelto por Python.
+    console.log("[FACIAL] Alumno reconocido:", match.studentId);
+
+    // ==================================================
+    // 4. BUSCAR ALUMNO
+    // ==================================================
+
     const alumno = await prisma.alumno.findUnique({
       where: {
         id: match.studentId
@@ -83,12 +110,15 @@ export async function registrarAsistenciaFacial(req, res) {
       });
     }
 
-    // 5. Comprobar que el docente tenga una sesión activa.
+    // ==================================================
+    // 5. VALIDAR SESIÓN ACTIVA DEL DOCENTE
+    // ==================================================
+
     const sesionActiva = await prisma.sesionQR.findFirst({
       where: {
         activa: true,
         expiracion: {
-          gt: new Date()
+          gt: now
         },
         MaestroMateriaGrupo: {
           is: {
@@ -101,91 +131,249 @@ export async function registrarAsistenciaFacial(req, res) {
     if (!sesionActiva) {
       return res.status(409).json({
         success: false,
-        message: "No hay una sesión activa para este docente. Activa la sesión desde el sistema antes de tomar asistencia."
+        message:
+          "No hay una sesión activa para este docente. Activa la sesión desde el sistema antes de tomar asistencia."
       });
     }
 
-    // 6. Evitar registrar dos asistencias al mismo alumno el mismo día.
-    const { now, start, end } = todayRangeMexico();
+    // ==================================================
+    // 6. OBTENER FECHA LOCAL
+    // ==================================================
 
-    const existing = await prisma.asistencia.findFirst({
+    const fechaLocal = obtenerFechaLocalMexico(now);
+
+    // ==================================================
+    // 7. CONSULTAR REGISTROS DEL DÍA
+    // ==================================================
+
+    const registros = await prisma.asistencia.findMany({
       where: {
         alumnoId: alumno.id,
-        fechaHora: {
-          gte: start,
-          lt: end
-        }
+        fechaLocal: fechaLocal
+      },
+      orderBy: {
+        fechaHora: "asc"
       }
     });
 
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        message: "La asistencia de este alumno ya fue registrada hoy."
+    const entrada = registros.find(
+      (registro) => registro.tipoRegistro === "ENTRADA"
+    );
+
+    const salida = registros.find(
+      (registro) => registro.tipoRegistro === "SALIDA"
+    );
+
+    // ==================================================
+    // 8. REGISTRAR ENTRADA
+    // ==================================================
+
+    if (!entrada) {
+      const attendance = await prisma.asistencia.create({
+        data: {
+          alumnoId: alumno.id,
+          sesionQRId: sesionActiva.id,
+          fechaHora: now,
+          fechaLocal,
+          tipoRegistro: "ENTRADA",
+          estado: "PRESENTE",
+          observaciones: null
+        }
+      });
+
+      console.log(
+        "[FACIAL] ENTRADA registrada:",
+        alumno.nombre,
+        alumno.matricula
+      );
+
+      // ================================================
+      // RECUPERAR INFORMACIÓN DEL TUTOR
+      // ================================================
+
+      const alumnoConTutor = await prisma.alumno.findUnique({
+        where: {
+          id: alumno.id
+        },
+        include: {
+          Grupo: true,
+          Tutor: true
+        }
+      });
+
+      // ================================================
+      // NOTIFICAR ENTRADA POR WHATSAPP
+      // ================================================
+
+      void notificarAsistenciaWhatsApp({
+        alumno: alumnoConTutor,
+        fechaHora: now,
+        grupo: alumnoConTutor?.Grupo?.nombre || null
+      }).catch((error) => {
+        console.error(
+          "[FACIAL] Error WhatsApp:",
+          error.message
+        );
+      });
+
+      // ================================================
+      // RESPUESTA AL MÓVIL
+      // ================================================
+
+      return res.status(201).json({
+        success: true,
+        tipoRegistro: "ENTRADA",
+        message: "Identidad confirmada. Entrada registrada.",
+        distance: match.distance,
+        model: match.model,
+
+        attendance: {
+          id: attendance.id,
+          estado: attendance.estado,
+          fechaHora: attendance.fechaHora,
+          tipoRegistro: attendance.tipoRegistro
+        },
+
+        alumno: {
+          id: alumno.id,
+          matricula: alumno.matricula,
+          nombre: alumno.nombre,
+          apellidoPaterno: alumno.apellidoPaterno,
+          apellidoMaterno: alumno.apellidoMaterno || "",
+          grupo: alumnoConTutor?.Grupo?.nombre || null
+        }
       });
     }
 
-    // 7. Registrar asistencia.
+    // ==================================================
+    // 9. VALIDAR SI YA EXISTE SALIDA
+    // ==================================================
+
+    if (salida) {
+      return res.status(409).json({
+        success: false,
+        codigo: "JORNADA_COMPLETA",
+        message: "La entrada y salida ya fueron registradas hoy.",
+
+        alumno: {
+          matricula: alumno.matricula,
+          nombre: alumno.nombre,
+          apellidoPaterno: alumno.apellidoPaterno
+        },
+
+        entrada: entrada.fechaHora,
+        salida: salida.fechaHora
+      });
+    }
+
+    // ==================================================
+    // 10. VALIDAR TIEMPO MÍNIMO PARA SALIDA
+    // ==================================================
+
+    const minutosTranscurridos =
+      (now.getTime() - new Date(entrada.fechaHora).getTime()) /
+      MILISEGUNDOS_MINUTO;
+
+    if (minutosTranscurridos < MINUTOS_ESPERA_SALIDA) {
+      const segundosRestantes = Math.ceil(
+        (MINUTOS_ESPERA_SALIDA - minutosTranscurridos) * 60
+      );
+
+      return res.status(409).json({
+        success: false,
+        codigo: "ESPERA_SALIDA",
+
+        message:
+          "Debes esperar 20 minutos para registrar tu salida.",
+
+        entrada: entrada.fechaHora,
+        minutosEspera: MINUTOS_ESPERA_SALIDA,
+        segundosRestantes: Math.max(0, segundosRestantes)
+      });
+    }
+
+    // ==================================================
+    // 11. REGISTRAR SALIDA
+    // ==================================================
+
     const attendance = await prisma.asistencia.create({
       data: {
         alumnoId: alumno.id,
         sesionQRId: sesionActiva.id,
+        fechaHora: now,
+        fechaLocal,
+        tipoRegistro: "SALIDA",
         estado: "PRESENTE",
-        fechaHora: now
+        observaciones: null
       }
     });
 
-    // 8. Recuperar información del tutor para notificación.
-    const alumnoConTutor = await prisma.alumno.findUnique({
-      where: {
-        id: alumno.id
-      },
-      include: {
-        Grupo: true,
-        Tutor: true
-      }
-    });
+    console.log(
+      "[FACIAL] SALIDA registrada:",
+      alumno.nombre,
+      alumno.matricula
+    );
 
-    // 9. Notificar al tutor sin bloquear la respuesta.
-    void notificarAsistenciaWhatsApp({
-      alumno: alumnoConTutor,
-      fechaHora: now,
-      grupo: alumnoConTutor?.Grupo?.nombre || null
-    }).catch((error) => {
-      console.error("[FACIAL] Error WhatsApp:", error.message);
-    });
+    // ==================================================
+    // 12. RESPUESTA AL MÓVIL
+    // ==================================================
 
-    // 10. Responder a la aplicación móvil.
     return res.status(201).json({
       success: true,
-      message: "Identidad confirmada. Asistencia registrada.",
+      tipoRegistro: "SALIDA",
+      message: "Identidad confirmada. Salida registrada.",
       distance: match.distance,
       model: match.model,
+
       attendance: {
         id: attendance.id,
         estado: attendance.estado,
-        fechaHora: attendance.fechaHora
+        fechaHora: attendance.fechaHora,
+        tipoRegistro: attendance.tipoRegistro
       },
+
       alumno: {
         id: alumno.id,
         matricula: alumno.matricula,
         nombre: alumno.nombre,
         apellidoPaterno: alumno.apellidoPaterno,
         apellidoMaterno: alumno.apellidoMaterno || "",
-        grupo: alumnoConTutor?.Grupo?.nombre || null
-      }
+        grupo: alumno.Grupo?.nombre || null
+      },
+
+      entrada: entrada.fechaHora,
+      jornadaCompleta: true
     });
 
   } catch (error) {
-    console.error("[FACIAL] Error al registrar asistencia:", error);
+
+    // ==================================================
+    // MANEJO DE ERRORES
+    // ==================================================
+
+    console.error(
+      "[FACIAL] Error al registrar asistencia:",
+      error
+    );
+
+    // Evitar registros duplicados por solicitudes simultáneas.
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        codigo: "REGISTRO_DUPLICADO",
+        message: "Este registro ya fue realizado."
+      });
+    }
 
     const status =
-      Number(error.status) >= 400 && Number(error.status) < 600
+      Number(error.status) >= 400 &&
+      Number(error.status) < 600
         ? Number(error.status)
         : 500;
 
     return res.status(status).json({
       success: false,
+
       message:
         status === 500
           ? "Error interno al procesar la asistencia facial."
