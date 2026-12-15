@@ -15,6 +15,7 @@ import gruposRoutes from "./routes/grupos.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import fotosRoutes from "./routes/fotos.routes.js";
 import asistenciaFacialRoutes from "./routes/asistencias.facial.routes.js";
+import padresRoutes from "./routes/padres.routes.js";
 
 const app = express();
 
@@ -183,6 +184,9 @@ app.use("/api/reportes", reportesRoutes);
 app.use("/api/grupos", gruposRoutes);
 
 app.use("/api/dashboard", dashboardRoutes);
+
+app.use("/api/padres", padresRoutes);
+
 
 // ======================================================
 // RUTA NO ENCONTRADA
