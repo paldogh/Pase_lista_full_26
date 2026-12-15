@@ -5,7 +5,7 @@ import {
   obtenerResumenPadre,
   obtenerAsistenciasPadre,
 } from "../controllers/padres.controllers.js";
-import { autenticarPadre } from "../middlewares/padres.middleware.js";
+import { autenticarPadre } from "../middleware/padres.middleware.js";
 
 const router = Router();
 
