@@ -16,70 +16,92 @@ dotenv.config(); //? Cargar variables de entorno desde .env
 
 
 //! Funcion para manejar el login del usuario
+
+
 export const login = async (req, res) => {
-    try {
-        const { email, password } = req.body;
-        //* validar campos
-        // * Si el correo o la contraseña no se proporciona se devuelve un error 400 (Bad Request)
-        if (!email || !password) {
-            return res.status(400).json({
-                success: false,
-                message: 'Todos los campos son obligatorios'
-            });
-        }
-        //* Buscar el usuario en la base de datos por correo
-        const usuario = await prisma.usuario.findUnique({
-            where: {
-                correo: email
-            }
-        });
+  try {
+    const email = String(
+      req.body.email || req.body.correo || ""
+    ).trim();
 
-        //* Si el usuario no existe o la contraseña no coincide se devuelve un error 401 (Unauthorized)
-        if (!usuario) {
-            return res.status(401).json({
-                success: false,
-                message: 'Correo o contraseña incorrectos' // Mantenemos el mensaje genérico por seguridad
-            });
-        }
+    const { password } = req.body;
 
-        //* Usamos bcrypt.compare para verificar la contraseña encriptada
-        const passwordValida = await bcrypt.compare(password, usuario.password);
-
-        //* Si la contraseña no coincide, devolvemos el error 401
-        if (!passwordValida) {
-            return res.status(401).json({
-                success: false,
-                message: 'Correo o contraseña incorrectos'
-            });
-        }
-        //! JWT
-            //* Crear el payload
-        const payload ={
-            id: usuario.id,
-            correo: usuario.correo,
-            rol: usuario.rol
-        }
-            //* Generar el token
-        const token = jwt.sign(
-            payload,
-            process.env.JWT_SECRET,
-            { expiresIn: '1h' }
-        );
-
-        //* Si el usuario es encontrado y la contraseña es correcta se devuelve un mensaje de éxito con los datos del usuario
-        return res.status(200).json({
-            success: true,
-            message: 'Login correcto',
-            token: token
-        })
-    } catch (error) {
-        return res.status(500).json({
-            success: false,
-            message: "Error en el login",
-            data: error.message
-        });
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Correo y contraseña son obligatorios."
+      });
     }
-}
+
+    if (!process.env.JWT_SECRET) {
+      return res.status(500).json({
+        success: false,
+        message: "JWT_SECRET no está configurado."
+      });
+    }
+
+    // Buscar correo sin distinguir mayúsculas y minúsculas.
+    const usuario = await prisma.usuario.findFirst({
+      where: {
+        correo: {
+          equals: email,
+          mode: "insensitive"
+        }
+      }
+    });
+
+    if (!usuario) {
+      return res.status(401).json({
+        success: false,
+        message: "Correo o contraseña incorrectos."
+      });
+    }
+
+    // Verificar contraseña cifrada con bcrypt.
+    const passwordValida = await bcrypt.compare(
+      password,
+      usuario.password
+    );
+
+    if (!passwordValida) {
+      return res.status(401).json({
+        success: false,
+        message: "Correo o contraseña incorrectos."
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        id: usuario.id,
+        correo: usuario.correo,
+        rol: usuario.rol
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Login correcto",
+      token,
+      usuario: {
+        id: usuario.id,
+        nombre: usuario.nombre,
+        correo: usuario.correo,
+        rol: usuario.rol
+      }
+    });
+
+  } catch (error) {
+    console.error("Error en login administrativo:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Error en el login administrativo."
+    });
+  }
+};
+
 
 //! Funcion para verificar el token 
 export const verifytoken = (req, res)=>{
