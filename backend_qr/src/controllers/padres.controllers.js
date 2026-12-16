@@ -79,7 +79,7 @@ export const loginPadre = async (req, res) => {
     });
 
     // Respuesta genérica para no revelar si una matrícula está registrada.
-    if (!alumno || !alumno.activo || !alumno.tutorId || !alumno.Tutor) {
+    if (!alumno || !alumno.activo ) {
       return res.status(401).json({ success: false, message: "Matrícula o contraseña incorrectas, o cuenta sin tutor asociado." });
     }
 
@@ -92,7 +92,7 @@ export const loginPadre = async (req, res) => {
       {
         rol: "PADRE",
         alumnoId: alumno.id,
-        tutorId: alumno.tutorId,
+        tutorId: alumno.tutorId||null,
         matricula: alumno.matricula,
       },
       process.env.JWT_SECRET,
@@ -108,8 +108,7 @@ export const loginPadre = async (req, res) => {
         matricula: alumno.matricula,
         nombre: nombreCompleto(alumno),
         grupo: alumno.Grupo,
-        tutor: alumno.Tutor.nombre,
-      },
+tutor: alumno.Tutor?.nombre || null,      },
     });
   } catch (error) {
     console.error("Error en login de padres:", error);
@@ -121,7 +120,7 @@ export const loginPadre = async (req, res) => {
 export const obtenerPerfilPadre = async (req, res) => {
   try {
     const alumno = await prisma.alumno.findFirst({
-      where: { id: req.padre.alumnoId, tutorId: req.padre.tutorId, activo: true },
+      where: { id: req.padre.alumnoId, activo: true },
       include: {
         Grupo: { select: { id: true, nombre: true, turno: true, cuatrimestre: true } },
         Tutor: { select: { nombre: true } },
