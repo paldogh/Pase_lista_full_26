@@ -89,7 +89,7 @@ export default function Login() {
         localStorage.setItem("token", token);
         const usuario = resultado.usuario || resultado.data?.usuario;
         if (usuario) localStorage.setItem("usuario", JSON.stringify(usuario));
-        navigate("/", { replace: true });
+        navigate("/dashboard", { replace: true });
       } else {
         localStorage.setItem("padres_token", token);
         const alumno = resultado.alumno || resultado.data?.alumno;
