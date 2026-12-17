@@ -73,6 +73,7 @@ model Asistencia {
   tipoRegistro  TipoRegistro     @default(ENTRADA)
   estado        EstadoAsistencia
   observaciones String?
+  eventoOfflineId String? @unique
 
   alumno   Alumno   @relation(fields: [alumnoId], references: [id])
   SesionQR SesionQR @relation(fields: [sesionQRId], references: [id])

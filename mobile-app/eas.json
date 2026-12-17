@@ -19,10 +19,12 @@
       }
     },
     "production": {
-      "autoIncrement": true
+      "distribution": "internal",
+      "autoIncrement": true,
+      "developmentClient": false,
+      "android": {
+        "buildType": "apk"
+      }
     }
-  },
-  "submit": {
-    "production": {}
   }
 }

@@ -57,7 +57,8 @@
         {
           "cameraPermission": "PaseLista Smart necesita la cámara para detectar el rostro y registrar la asistencia."
         }
-      ]
+      ],
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true,

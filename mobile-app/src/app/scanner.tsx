@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { enqueueQrAttendance, getQrQueueStats, syncQrQueue, subscribeQrSync, type QueueStats } from "../services/qrOffline";
 
 import { useAttendance } from "../context/AttendanceContext";
 
@@ -64,6 +65,7 @@ const presentation = {
 export default function Scanner() {
   const router = useRouter();
   const { addRecord, setSessionState } = useAttendance();
+  const [queueStats, setQueueStats] = useState<QueueStats>({ pending: 0, synced: 0, rejected: 0, syncing: false, online: true });
 
   const [permission, requestPermission, refreshPermission] =
     useCameraPermissions();
@@ -93,6 +95,26 @@ export default function Scanner() {
   }, []);
 
   useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+    let alive = true;
+    void subscribeQrSync((stats) => {
+      if (alive) setQueueStats(stats);
+    }).then((stop) => { unsubscribe = stop; });
+    const timer = setInterval(async () => {
+      try {
+        await syncQrQueue();
+        const stats = await getQrQueueStats();
+        if (alive) setQueueStats(stats);
+      } catch {}
+    }, 15000);
+    return () => {
+      alive = false;
+      unsubscribe?.();
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
       const isActive = state === "active";
       setForeground(isActive);
@@ -103,6 +125,20 @@ export default function Scanner() {
 
     return () => listener.remove();
   }, [refreshPermission]);
+
+  // Después de una lectura válida o duplicada, mostrar el resultado
+  // durante 1.5 segundos y reactivar automáticamente el lector.
+  useEffect(() => {
+    if (!result || result.kind === "error") return;
+
+    const timer = setTimeout(() => {
+      if (!mounted.current) return;
+      setResult(null);
+      locked.current = false;
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [result]);
 
   const goHome = () => {
     if (router.canGoBack()) {
@@ -146,124 +182,74 @@ export default function Scanner() {
     setFacing((actual) => (actual === "back" ? "front" : "back"));
   };
 
-  const scanAgain = () => {
-    setReady(false);
-    setResult(null);
-    locked.current = false;
-  };
-
   const handleScan = async ({ data }: { data: string }) => {
-    if (
-      locked.current ||
-      switchingCamera.current ||
-      !ready ||
-      !foreground
-    ) {
-      return;
-    }
-
+    if (locked.current || switchingCamera.current || !ready || !foreground) return;
     locked.current = true;
 
     const matricula = data.trim();
-    const receivedAt = () =>
-      new Date().toLocaleTimeString("es-MX", {
-        timeZone: "America/Mexico_City",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+    const receivedAt = () => new Date().toLocaleTimeString("es-MX", {
+      timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit",
+    });
 
     if (!matricula) {
-      setResult({
-        kind: "error",
-        message: "El QR está vacío. Prueba con el código del alumno.",
-        receivedAt: receivedAt(),
-      });
+      setResult({ kind: "error", message: "El QR está vacío. Prueba con el código del alumno.", receivedAt: receivedAt() });
       return;
     }
 
     setLoading(true);
-
-    const controller = new AbortController();
-    request.current = controller;
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const capturedAt = new Date().toISOString();
 
     try {
-      const response = await fetch(API_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          matricula,
-          docente_id: DOCENTE_ID,
-        }),
-        signal: controller.signal,
-      });
+      // Guardar primero en SQLite: el escaneo no se pierde aunque no haya internet.
+      await enqueueQrAttendance(matricula, capturedAt);
 
-      let payload: AttendancePayload;
-
+      let online = false;
       try {
-        payload = await response.json();
-      } catch {
-        throw new Error("INVALID_RESPONSE");
-      }
+        const stats = await getQrQueueStats();
+        online = stats.online;
+      } catch {}
 
-      if (!payload || typeof payload !== "object") {
-        throw new Error("INVALID_RESPONSE");
+      let syncMessage = "Registro guardado en este dispositivo. Se enviará cuando vuelva la conexión.";
+      let kind: Result["kind"] = "success";
+      let student: Student | undefined;
+
+      if (online) {
+        try {
+          const syncResult = await syncQrQueue();
+          const stats = await getQrQueueStats();
+          setQueueStats(stats);
+          if (syncResult.rejected > 0) {
+            syncMessage = "Registro guardado. Hay eventos que requieren revisión; consulta el contador de rechazados.";
+          } else if (stats.pending > 0) {
+            syncMessage = "Registro guardado. Queda pendiente de confirmación del servidor.";
+          } else {
+            syncMessage = "Registro sincronizado con el servidor.";
+          }
+        } catch {
+          syncMessage = "Sin conexión con el servidor. El registro quedó guardado para sincronizarse después.";
+        }
       }
 
       if (!mounted.current) return;
-
-      const kind =
-        response.ok && payload.success === true
-          ? "success"
-          : response.status === 409
-            ? "duplicate"
-            : "error";
-
-      if (kind === "success") {
-        setSessionState("Activa");
-      } else if (
-        payload.message ===
-        "No hay ninguna sesión QR activa para este docente"
-      ) {
-        setSessionState("No disponible");
-      }
-
+      setSessionState(online ? "Activa" : "Sin verificar");
       setResult({
         kind,
-        message:
-          typeof payload.message === "string" && payload.message.trim()
-            ? payload.message
-            : kind === "success"
-              ? "El servidor confirmó el registro."
-              : kind === "duplicate"
-                ? "La asistencia ya estaba registrada."
-                : "No fue posible registrar la asistencia.",
-        student: payload.alumno,
+        message: syncMessage,
+        student: student || { nombre: `Matrícula: ${matricula}` },
         receivedAt: receivedAt(),
       });
-
-      if (kind === "success" || kind === "duplicate") addRecord();
-      if (kind === "success") Vibration.vibrate(200);
+      addRecord();
+      Vibration.vibrate(150);
     } catch (error) {
       if (!mounted.current) return;
-
-      const message = controller.signal.aborted
-        ? "El servidor tardó demasiado en responder. El registro podría haberse guardado; verifica antes de repetir."
-        : error instanceof Error && error.message === "INVALID_RESPONSE"
-          ? "El servidor devolvió una respuesta inesperada. Verifica el registro antes de repetir."
-          : "No se pudo confirmar el registro. Revisa tu conexión y verifica la asistencia antes de repetir.";
-
       setResult({
         kind: "error",
-        message,
+        message: error instanceof Error
+          ? `No se pudo guardar el registro local: ${error.message}`
+          : "No se pudo guardar el registro en el dispositivo.",
         receivedAt: receivedAt(),
       });
     } finally {
-      clearTimeout(timeout);
-      request.current = null;
-
       if (mounted.current) setLoading(false);
     }
   };
@@ -301,6 +287,22 @@ export default function Scanner() {
           <View style={styles.info}>
             <Text style={styles.infoLabel}>Lectura de código</Text>
             <Text style={styles.infoTitle}>Un alumno a la vez</Text>
+          </View>
+
+          <View style={styles.offlineStatus}>
+            <View style={styles.offlineStatusRow}>
+              <Text style={styles.offlineStatusTitle}>
+                {queueStats.online ? "Conectado" : "Modo sin conexión"}
+              </Text>
+              <Text style={styles.offlineStatusText}>
+                {queueStats.pending} pendientes · {queueStats.synced} sincronizados
+              </Text>
+            </View>
+            {queueStats.rejected > 0 && (
+              <Text style={styles.offlineWarning}>
+                {queueStats.rejected} registros requieren revisión.
+              </Text>
+            )}
           </View>
 
           <View style={styles.cameraBox}>
@@ -500,15 +502,10 @@ export default function Scanner() {
                     Hora de respuesta: {result.receivedAt}
                   </Text>
 
-                  <Pressable
-                    accessibilityRole="button"
-                    style={styles.primaryButton}
-                    onPress={scanAgain}
-                  >
-                    <Text style={styles.whiteButtonText}>
-                      Escanear otro código
-                    </Text>
-                  </Pressable>
+                  <Text style={styles.time}>
+                    El lector estará listo automáticamente para el siguiente
+                    alumno en 1.5 segundos.
+                  </Text>
 
                   <Pressable
                     accessibilityRole="button"
@@ -590,6 +587,22 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     marginTop: 5,
   },
+  offlineStatus: {
+    backgroundColor: "#F1F5F9",
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 12,
+  },
+  offlineStatusRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  offlineStatusTitle: { color: "#0F172A", fontSize: 12, fontWeight: "800" },
+  offlineStatusText: { color: "#475569", fontSize: 11, fontWeight: "600" },
+  offlineWarning: { color: "#B91C1C", fontSize: 11, marginTop: 6 },
   cameraBox: {
     height: 320,
     backgroundColor: "#202B3A",
